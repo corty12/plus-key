@@ -300,13 +300,12 @@ class ActionExecutor(context: Context) {
         fun buildAssistantCandidateIntents(context: Context): List<Intent> {
             val pm = context.packageManager
             return listOfNotNull(
-                Intent("android.intent.action.VOICE_ASSIST").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 pm.getLaunchIntentForPackage("com.google.android.apps.bard")
                     ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 pm.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
                     ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
     }
