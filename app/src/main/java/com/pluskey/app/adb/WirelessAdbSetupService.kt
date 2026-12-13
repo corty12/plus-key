@@ -138,31 +138,37 @@ class WirelessAdbSetupService : Service() {
 
         isExecutingGrant = true
         WirelessAdbState.update(WirelessAdbStatus.Working("Pairing with Wireless Debugging…"))
-        notifyManager(buildWorkingNotification("Pairing with Wireless Debugging…"))
+        startForegroundSafely(buildWorkingNotification("Pairing with Wireless Debugging…"))
 
         serviceScope.launch {
             val manager = try {
                 EphemeralAdbConnectionManager.create()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 isExecutingGrant = false
-                val err = "Could not create temporary pairing key: ${e.localizedMessage}"
+                val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                val err = "Could not create temporary pairing key: $detail"
                 WirelessAdbState.update(WirelessAdbStatus.Error(err))
                 notifyManager(buildResultNotification("Setup Failed", err, success = false))
                 return@launch
             }
 
-            val result = manager.grantReadLogs(
-                context = applicationContext,
-                pairHost = host,
-                pairPort = port,
-                pairingCode = rawCode,
-                connectHost = discoveredConnectHost,
-                connectPort = discoveredConnectPort.takeIf { it > 0 },
-                onProgress = { step ->
-                    WirelessAdbState.update(WirelessAdbStatus.Working(step))
-                    notifyManager(buildWorkingNotification(step))
-                },
-            )
+            val result = try {
+                manager.grantReadLogs(
+                    context = applicationContext,
+                    pairHost = host,
+                    pairPort = port,
+                    pairingCode = rawCode,
+                    connectHost = discoveredConnectHost,
+                    connectPort = discoveredConnectPort.takeIf { it > 0 },
+                    onProgress = { step ->
+                        WirelessAdbState.update(WirelessAdbStatus.Working(step))
+                        notifyManager(buildWorkingNotification(step))
+                    },
+                )
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                Result.failure(IllegalStateException("Wireless ADB failed: $detail", t))
+            }
 
             isExecutingGrant = false
             result.fold(
@@ -305,7 +311,7 @@ class WirelessAdbSetupService : Service() {
             putExtra(EXTRA_PAIRING_PORT, port)
         }
         val replyFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        val replyPendingIntent = PendingIntent.getService(this, 4002, submitIntent, replyFlags)
+        val replyPendingIntent = PendingIntent.getForegroundService(this, 4002, submitIntent, replyFlags)
 
         val replyAction = NotificationCompat.Action.Builder(
             R.drawable.ic_tile_plus_key,
@@ -338,6 +344,13 @@ class WirelessAdbSetupService : Service() {
     }
 
     private fun buildWorkingNotification(message: String): Notification {
+        val cancelIntent = PendingIntent.getService(
+            this,
+            4005,
+            Intent(this, WirelessAdbSetupService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_plus_key)
             .setContentTitle("Setting up Plus Key…")
@@ -345,6 +358,7 @@ class WirelessAdbSetupService : Service() {
             .setProgress(0, 0, true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .addAction(0, "Cancel", cancelIntent)
             .build()
     }
 

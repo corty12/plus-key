@@ -11,11 +11,16 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.util.Date
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Ephemeral, in-memory ADB connection manager used strictly once during on-device
@@ -55,9 +60,50 @@ class EphemeralAdbConnectionManager private constructor(
             )
         }
 
+        val executor = Executors.newSingleThreadExecutor()
+        val future = executor.submit<Result<String>> {
+            executeGrantFlow(
+                context = context,
+                pairHost = normalizeHost(pairHost),
+                pairPort = pairPort,
+                cleanCode = cleanCode,
+                connectHost = connectHost?.let(::normalizeHost),
+                connectPort = connectPort,
+                onProgress = onProgress,
+            )
+        }
+
+        return try {
+            future.get(OVERALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            Result.failure(
+                IllegalStateException(
+                    "Wireless Debugging timed out. Make sure the \"Pair device with pairing code\" " +
+                        "dialog is still open on screen and try again.",
+                ),
+            )
+        } catch (t: Throwable) {
+            val cause = t.cause ?: t
+            val detail = cause.localizedMessage?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+            Result.failure(IllegalStateException("Wireless ADB failed: $detail", cause))
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun executeGrantFlow(
+        context: Context,
+        pairHost: String,
+        pairPort: Int,
+        cleanCode: String,
+        connectHost: String?,
+        connectPort: Int?,
+        onProgress: (String) -> Unit,
+    ): Result<String> {
         return try {
             onProgress("Pairing with Wireless Debugging (port $pairPort)…")
-            val paired = pair(pairHost, pairPort, cleanCode)
+            val paired = pairWithTimeout(pairHost, pairPort, cleanCode)
             if (!paired) {
                 return Result.failure(
                     IllegalStateException(
@@ -93,21 +139,51 @@ class EphemeralAdbConnectionManager private constructor(
                 val hint = buildColorOsErrorHint(output)
                 Result.failure(IllegalStateException(hint))
             }
-        } catch (e: Exception) {
-            val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-            Result.failure(IllegalStateException("Wireless ADB failed: $detail", e))
+        } catch (t: Throwable) {
+            val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            Result.failure(IllegalStateException("Wireless ADB failed: $detail", t))
         } finally {
             try {
                 disconnect()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Ignore disconnect cleanup errors.
             }
             try {
                 close()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Ignore close cleanup errors.
             }
         }
+    }
+
+    private fun pairWithTimeout(host: String, port: Int, code: String): Boolean {
+        val candidates = listOf(host, "127.0.0.1").distinct()
+        var lastError: Throwable? = null
+
+        for (candidateHost in candidates) {
+            val worker = Executors.newSingleThreadExecutor()
+            val future = worker.submit<Boolean> {
+                pair(candidateHost, port, code)
+            }
+            try {
+                return future.get(PAIR_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                future.cancel(true)
+                lastError = IllegalStateException(
+                    "Timed out connecting to $candidateHost:$port",
+                    e,
+                )
+            } catch (t: Throwable) {
+                lastError = t.cause ?: t
+            } finally {
+                worker.shutdownNow()
+            }
+        }
+
+        if (lastError != null) {
+            throw lastError
+        }
+        return false
     }
 
     private fun connectWithFallback(
@@ -115,18 +191,21 @@ class EphemeralAdbConnectionManager private constructor(
         connectHost: String?,
         connectPort: Int?,
     ): Boolean {
-        if (!connectHost.isNullOrBlank() && connectPort != null && connectPort > 0) {
-            try {
-                if (connect(connectHost, connectPort)) {
-                    return true
+        if (connectPort != null && connectPort > 0) {
+            val hosts = listOfNotNull(connectHost, "127.0.0.1").distinct()
+            for (h in hosts) {
+                try {
+                    if (connect(h, connectPort)) {
+                        return true
+                    }
+                } catch (_: Throwable) {
+                    // Try next host or mDNS auto-connect.
                 }
-            } catch (_: Exception) {
-                // Fall back to mDNS auto-connect.
             }
         }
         return try {
-            autoConnect(context, 12_000L)
-        } catch (_: Exception) {
+            autoConnect(context, 10_000L)
+        } catch (_: Throwable) {
             false
         }
     }
@@ -148,6 +227,9 @@ class EphemeralAdbConnectionManager private constructor(
     }
 
     companion object {
+        private const val PAIR_TIMEOUT_SECONDS = 10L
+        private const val OVERALL_TIMEOUT_SECONDS = 25L
+
         fun create(): EphemeralAdbConnectionManager {
             val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
             keyPairGenerator.initialize(2048, SecureRandom())
@@ -174,6 +256,22 @@ class EphemeralAdbConnectionManager private constructor(
                 privateKeyValue = keyPair.private,
                 certificateValue = cert,
             )
+        }
+
+        internal fun normalizeHost(rawHost: String): String {
+            val stripped = rawHost.trim().substringBefore('%')
+            if (stripped.isEmpty()) return "127.0.0.1"
+            return try {
+                val addr = InetAddress.getByName(stripped)
+                if (addr is Inet4Address) {
+                    addr.hostAddress ?: "127.0.0.1"
+                } else {
+                    // Prefer loopback IPv4 when mDNS returns a scoped/link-local IPv6 address.
+                    "127.0.0.1"
+                }
+            } catch (_: Throwable) {
+                stripped
+            }
         }
 
         internal fun buildColorOsErrorHint(shellOutput: String): String {

@@ -11,5 +11,6 @@
 -keep class io.github.muntashirakon.crypto.** { *; }
 -dontwarn io.github.muntashirakon.adb.**
 
-# BouncyCastle certificate generation used during one-time wireless ADB pairing
+# Keep BouncyCastle classes used for X.509 certificate generation and HKDF/AES-GCM
+-keep class org.bouncycastle.** { *; }
 -dontwarn org.bouncycastle.**
