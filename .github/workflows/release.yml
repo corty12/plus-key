@@ -1,0 +1,155 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VERSION="${{ github.event.inputs.version }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          TAG_NAME="v${CLEAN_VERSION}"
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN_VERSION%%-*}"
+          MAJOR="${MAJOR:-1}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+
+          echo "version_name=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Configure release signing keystore
+        id: signing
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/plus-key-release.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_KEYSTORE_PASSWORD" ] && [ -n "$SECRET_KEY_ALIAS" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$SECRET_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "signing_mode=persistent" >> "$GITHUB_OUTPUT"
+          else
+            EPHEMERAL_PASS="pluskey-ephemeral-release"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias pluskey \
+              -keypass "$EPHEMERAL_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Plus Key Release, OU=Mobile, O=Plus Key, L=Unknown, ST=Unknown, C=US"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=pluskey" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed release APK
+        run: |
+          ./gradlew assembleRelease \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Verify APK signature and generate checksums
+        id: package
+        run: |
+          mkdir -p dist
+          APK_NAME="plus-key-v${{ steps.version.outputs.version_name }}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "dist/${APK_NAME}"
+          fi
+
+          (cd dist && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plus-key-${{ steps.version.outputs.tag_name }}
+          path: |
+            dist/${{ steps.package.outputs.apk_name }}
+            dist/SHA256SUMS.txt
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: Plus Key ${{ steps.version.outputs.tag_name }}
+          draft: false
+          prerelease: false
+          body: |
+            ## Plus Key ${{ steps.version.outputs.tag_name }}
+
+            Installable release APK for **OnePlus 15 (ColorOS 17 / ColorOS 16)**.
+
+            ### Default Gestures
+            - **Single Press:** Google Assistant
+            - **Double Press:** Antigravity (`com.google.android.apps.antigravity`)
+            - **Long Press:** Toggle Flashlight
+
+            ### Installation
+            1. Download `${{ steps.package.outputs.apk_name }}` on your OnePlus 15 and install it.
+            2. Open **Plus Key** and follow the 5-step guided setup checklist.
+            3. Tap **Start** and allow Android's one-time log access prompt.
+
+            > **Signing mode:** `${{ steps.signing.outputs.signing_mode }}`
+            > *(Configure `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` repository secrets to enable seamless in-place updates signed with your own persistent key.)*
+          files: |
+            dist/${{ steps.package.outputs.apk_name }}
+            dist/SHA256SUMS.txt
