@@ -132,20 +132,27 @@ class ActionExecutor(context: Context) {
     }
 
     private fun launchGoogleAssistant(): ActionResult {
-        val candidateIntents = listOf(
-            Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            appContext.packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
-                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            appContext.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
-                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        val power = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val needsWakeOrUnlock = keyguard?.isKeyguardLocked == true || power?.isInteractive == false
 
+        if (needsWakeOrUnlock) {
+            return try {
+                appContext.startActivity(AssistantTrampolineActivity.createIntent(appContext))
+                ActionResult(success = true, message = "Opened Assistant (wake/lockscreen)")
+            } catch (e: Exception) {
+                ActionResult(
+                    success = false,
+                    message = "Could not wake screen for Assistant: ${e.localizedMessage}",
+                )
+            }
+        }
+
+        val candidateIntents = buildAssistantCandidateIntents(appContext)
         for (intent in candidateIntents) {
-            if (intent == null) continue
             try {
                 appContext.startActivity(intent)
-                return ActionResult(success = true, message = "Opened Google Assistant")
+                return ActionResult(success = true, message = "Opened Google Assistant / Gemini")
             } catch (_: Exception) {
                 // Try next fallback intent.
             }
@@ -153,7 +160,7 @@ class ActionExecutor(context: Context) {
 
         return ActionResult(
             success = false,
-            message = "Could not open Google Assistant. Ensure Google app or Gemini is installed and Display over other apps is enabled.",
+            message = "Could not open Google Assistant / Gemini. Ensure Google or Gemini is installed and Display over other apps is enabled.",
         )
     }
 
@@ -249,6 +256,21 @@ class ActionExecutor(context: Context) {
             vibrator.vibrate(effect)
         } catch (_: Exception) {
             // Ignore vibration failures on devices without haptic actuators.
+        }
+    }
+
+    companion object {
+        fun buildAssistantCandidateIntents(context: Context): List<Intent> {
+            val pm = context.packageManager
+            return listOfNotNull(
+                Intent("android.intent.action.VOICE_ASSIST").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                pm.getLaunchIntentForPackage("com.google.android.apps.bard")
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                pm.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 }
