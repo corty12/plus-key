@@ -32,16 +32,23 @@ Inside the Plus Key app's **Quick Setup** checklist:
 - Tap **Allow** on **Unrestricted Battery**.
 - *Recommended on ColorOS:* In **App info → Battery usage**, enable **Allow background activity** and **Allow auto-launch**, and lock Plus Key in your Recent Apps view.
 
-### 4. Grant `READ_LOGS` Once via ADB
-1. Enable **Developer options**: **Settings → About device → Version → tap Build number 7 times**.
-2. Open **Settings → System & updates → Developer options**:
-   - Turn on **USB debugging** (or **Wireless debugging**).
-   - Scroll to the bottom and turn on **Disable permission monitoring** (on some ColorOS builds this appears only when the system language is English, or is named **Disable system optimisation**).
-3. Connect your phone to your computer (or use a local wireless ADB tool) and run:
+### 4. Grant `READ_LOGS` Once (No PC Needed — Wireless Debugging)
+1. Make sure you are connected to a trusted Wi-Fi network.
+2. Enable **Developer options**: **Settings → About device → Version → tap Build number 7 times**.
+3. Open **Settings → System & updates → Developer options**, scroll to the bottom, and turn ON **Disable permission monitoring** (on some ColorOS builds labeled **Disable system optimisation**).
+4. In **Plus Key**, tap **Start Wireless Setup** under Step 5. Plus Key starts scanning locally and opens **Developer options**.
+5. Turn ON **Wireless debugging**, tap into it, and tap **Pair device with pairing code**.
+6. Keep that dialog open, pull down the notification shade, tap **Enter 6-digit code** on the Plus Key notification, type the 6 digits, and submit.
+7. Plus Key pairs locally with a temporary key, runs `pm grant com.pluskey.app android.permission.READ_LOGS`, disconnects, and discards the key.
+8. Once you see **Plus Key Ready!**, turn **Wireless debugging** (and optionally *Disable permission monitoring*) back OFF. The `READ_LOGS` grant persists across reboots and same-key updates.
+
+#### Alternative: Grant from a Computer (USB ADB)
+1. In **Developer options**, turn ON **USB debugging** and **Disable permission monitoring**.
+2. Connect your phone via USB and run:
    ```bash
    adb shell pm grant com.pluskey.app android.permission.READ_LOGS
    ```
-4. You may turn USB debugging and Disable permission monitoring back off afterward — the `READ_LOGS` grant remains active across reboots and same-key updates.
+3. You may turn USB debugging back OFF afterward.
 
 ### 5. Start Listening
 1. Return to **Plus Key** and tap **Check Again** (step 5 turns green).

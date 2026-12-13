@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pluskey.app.adb.WirelessAdbStatus
 import com.pluskey.app.model.EventRecord
 import com.pluskey.app.model.GestureType
 import com.pluskey.app.model.KeyAction
@@ -84,6 +87,7 @@ fun HomeScreen(
     config: PlusKeyConfig,
     setupStatus: SetupStatus,
     serviceStatus: ServiceStatus,
+    wirelessAdbStatus: WirelessAdbStatus,
     recentEvents: List<EventRecord>,
     isTorchOn: Boolean,
     adbCommand: String,
@@ -98,7 +102,12 @@ fun HomeScreen(
     onOpenSystemSettings: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onStartWirelessAdbSetup: () -> Unit,
+    onCancelWirelessAdbSetup: () -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
+    onSubmitManualWirelessCode: (Int, String) -> Unit,
     onCopyAdbCommand: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onClearEvents: () -> Unit,
@@ -154,6 +163,7 @@ fun HomeScreen(
             item {
                 SetupChecklistCard(
                     setupStatus = setupStatus,
+                    wirelessAdbStatus = wirelessAdbStatus,
                     adbCommand = adbCommand,
                     expanded = setupExpanded,
                     onToggleExpanded = { setupExpanded = !setupExpanded },
@@ -161,7 +171,12 @@ fun HomeScreen(
                     onOpenSystemSettings = onOpenSystemSettings,
                     onRequestNotifications = onRequestNotifications,
                     onOpenOverlaySettings = onOpenOverlaySettings,
+                    onOpenAppInfo = onOpenAppInfo,
                     onOpenBatterySettings = onOpenBatterySettings,
+                    onStartWirelessAdbSetup = onStartWirelessAdbSetup,
+                    onCancelWirelessAdbSetup = onCancelWirelessAdbSetup,
+                    onOpenDeveloperOptions = onOpenDeveloperOptions,
+                    onSubmitManualWirelessCode = onSubmitManualWirelessCode,
                     onCopyAdbCommand = onCopyAdbCommand,
                     onRefreshPermissions = onRefreshPermissions,
                 )
@@ -325,6 +340,7 @@ private fun ServiceStatusCard(
 @Composable
 private fun SetupChecklistCard(
     setupStatus: SetupStatus,
+    wirelessAdbStatus: WirelessAdbStatus,
     adbCommand: String,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
@@ -332,10 +348,20 @@ private fun SetupChecklistCard(
     onOpenSystemSettings: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onStartWirelessAdbSetup: () -> Unit,
+    onCancelWirelessAdbSetup: () -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
+    onSubmitManualWirelessCode: (Int, String) -> Unit,
     onCopyAdbCommand: () -> Unit,
     onRefreshPermissions: () -> Unit,
 ) {
+    var showPcAdbCommand by remember { mutableStateOf(false) }
+    var showManualCodeEntry by remember { mutableStateOf(false) }
+    var manualPortInput by remember { mutableStateOf("") }
+    var manualCodeInput by remember { mutableStateOf("") }
+
     val completedSteps = listOf(
         setupStatus.stockKeyDisabledConfirmed,
         setupStatus.hasNotificationPermission,
@@ -431,19 +457,42 @@ private fun SetupChecklistCard(
                     SetupStepRow(
                         done = setupStatus.hasNotificationPermission,
                         title = "2. Allow Notifications",
-                        description = "Required to keep the foreground listener running reliably.",
+                        description = "Required for Wireless Debugging pairing prompt and background listener.",
                         buttonLabel = "Allow",
                         onAction = onRequestNotifications,
                     )
 
-                    // Step 3: Overlay permission
-                    SetupStepRow(
-                        done = setupStatus.hasOverlayPermission,
-                        title = "3. Display Over Other Apps",
-                        description = "Lets Plus Key open Google Assistant & Antigravity from the background.",
-                        buttonLabel = "Enable",
-                        onAction = onOpenOverlaySettings,
-                    )
+                    // Step 3: Overlay permission (+ Restricted Settings App Info shortcut)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SetupStepRow(
+                            done = setupStatus.hasOverlayPermission,
+                            title = "3. Display Over Other Apps",
+                            description = "Lets Plus Key open Google Assistant & Antigravity from the background.",
+                            buttonLabel = "Enable",
+                            onAction = onOpenOverlaySettings,
+                        )
+                        if (!setupStatus.hasOverlayPermission) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 30.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Greyed out? Open App Info → ⋮ menu → Allow restricted settings.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onOpenAppInfo) {
+                                    Text("App Info")
+                                }
+                            }
+                        }
+                    }
 
                     // Step 4: Battery optimization
                     SetupStepRow(
@@ -454,7 +503,7 @@ private fun SetupChecklistCard(
                         onAction = onOpenBatterySettings,
                     )
 
-                    // Step 5: READ_LOGS via ADB
+                    // Step 5: READ_LOGS via Wireless Debugging (No PC) or USB ADB
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -483,9 +532,9 @@ private fun SetupChecklistCard(
                                 )
                                 Text(
                                     text = if (setupStatus.hasReadLogsPermission) {
-                                        "Granted! Survives reboots and app updates."
+                                        "Granted! Survives reboots and same-key updates."
                                     } else {
-                                        "Run this one-time ADB command from a computer or wireless ADB shell:"
+                                        "Grant directly from this phone via Wireless Debugging (no PC needed), or use USB ADB."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -494,36 +543,178 @@ private fun SetupChecklistCard(
                         }
 
                         if (!setupStatus.hasReadLogsPermission) {
+                            val isWirelessActive = wirelessAdbStatus is WirelessAdbStatus.Searching ||
+                                wirelessAdbStatus is WirelessAdbStatus.PairingFound ||
+                                wirelessAdbStatus is WirelessAdbStatus.Working
+
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = adbCommand,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
+                                Column(
                                     modifier = Modifier.padding(12.dp),
-                                )
-                            }
-                            Text(
-                                text = "ColorOS tip: If pm grant fails, turn on \"Disable permission monitoring\" in Developer Options first.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = onCopyAdbCommand) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "On-Device Setup (No PC)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copy Command")
+                                    Text(
+                                        text = "1. Connect to Wi-Fi and enable Developer options → Disable permission monitoring.\n" +
+                                            "2. Tap Start Wireless Setup below.\n" +
+                                            "3. Turn ON Wireless debugging → tap Pair device with pairing code.\n" +
+                                            "4. Pull down the notification and enter the 6-digit code.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+
+                                    when (wirelessAdbStatus) {
+                                        is WirelessAdbStatus.Searching -> {
+                                            Text(
+                                                text = "Searching for Wireless Debugging pairing dialog…",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        is WirelessAdbStatus.PairingFound -> {
+                                            Text(
+                                                text = "Pairing service found (port ${wirelessAdbStatus.port}). Pull down the notification to enter the 6-digit code.",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFF22C55E),
+                                            )
+                                        }
+                                        is WirelessAdbStatus.Working -> {
+                                            Text(
+                                                text = wirelessAdbStatus.message,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        is WirelessAdbStatus.Success -> {
+                                            Text(
+                                                text = wirelessAdbStatus.message,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFF22C55E),
+                                            )
+                                        }
+                                        is WirelessAdbStatus.Error -> {
+                                            Text(
+                                                text = wirelessAdbStatus.message,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        is WirelessAdbStatus.Idle -> Unit
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (isWirelessActive) {
+                                            Button(onClick = onOpenDeveloperOptions) {
+                                                Text("Developer Options")
+                                            }
+                                            OutlinedButton(onClick = onCancelWirelessAdbSetup) {
+                                                Text("Cancel")
+                                            }
+                                        } else {
+                                            Button(onClick = onStartWirelessAdbSetup) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Wifi,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Start Wireless Setup")
+                                            }
+                                        }
+                                    }
+
+                                    TextButton(
+                                        onClick = { showManualCodeEntry = !showManualCodeEntry },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    ) {
+                                        Text(
+                                            if (showManualCodeEntry) {
+                                                "Hide manual port & code entry"
+                                            } else {
+                                                "Using split-screen? Enter port & code manually"
+                                            },
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = showManualCodeEntry) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedTextField(
+                                                    value = manualPortInput,
+                                                    onValueChange = { manualPortInput = it.filter(Char::isDigit).take(5) },
+                                                    label = { Text("Pairing port") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                OutlinedTextField(
+                                                    value = manualCodeInput,
+                                                    onValueChange = { manualCodeInput = it.filter(Char::isDigit).take(6) },
+                                                    label = { Text("6-digit code") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val parsedPort = manualPortInput.toIntOrNull() ?: -1
+                                                    onSubmitManualWirelessCode(parsedPort, manualCodeInput)
+                                                },
+                                                enabled = manualCodeInput.length == 6 &&
+                                                    (manualPortInput.toIntOrNull() ?: 0) > 0,
+                                            ) {
+                                                Text("Pair & Grant READ_LOGS")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { showPcAdbCommand = !showPcAdbCommand }) {
+                                    Text(
+                                        if (showPcAdbCommand) {
+                                            "Hide PC ADB Command"
+                                        } else {
+                                            "Or Use PC (USB ADB)"
+                                        },
+                                    )
                                 }
                                 TextButton(onClick = onRefreshPermissions) {
                                     Text("Check Again")
+                                }
+                            }
+
+                            AnimatedVisibility(visible = showPcAdbCommand) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = adbCommand,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                    OutlinedButton(onClick = onCopyAdbCommand) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copy Command")
+                                    }
                                 }
                             }
                         }

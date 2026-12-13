@@ -91,4 +91,9 @@ object PermissionChecker {
     fun createSystemSettingsIntent(): Intent {
         return Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
+
+    fun createDeveloperOptionsIntent(): Intent {
+        return Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
 }

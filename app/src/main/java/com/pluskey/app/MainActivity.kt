@@ -20,6 +20,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.pluskey.app.adb.WirelessAdbSetupService
+import com.pluskey.app.adb.WirelessAdbState
+import com.pluskey.app.adb.WirelessAdbStatus
 import com.pluskey.app.diagnostics.LogcatCaptureManager
 import com.pluskey.app.model.GestureType
 import com.pluskey.app.service.ListenerState
@@ -70,6 +73,7 @@ class MainActivity : ComponentActivity() {
                 val config by app.configRepository.config.collectAsStateWithLifecycle()
                 val setupStatus by setupStatusFlow.collectAsStateWithLifecycle()
                 val serviceStatus by ListenerState.status.collectAsStateWithLifecycle()
+                val wirelessAdbStatus by WirelessAdbState.status.collectAsStateWithLifecycle()
                 val recentEvents by ListenerState.recentEvents.collectAsStateWithLifecycle()
                 val isTorchOn by ListenerState.isTorchOn.collectAsStateWithLifecycle()
                 val isCapturing by captureManager.isCapturing.collectAsStateWithLifecycle()
@@ -82,8 +86,11 @@ class MainActivity : ComponentActivity() {
                 val uiScope = rememberCoroutineScope()
                 val adbCommand = remember { PermissionChecker.adbGrantCommand(this@MainActivity) }
 
-                LaunchedEffect(config.stockKeyDisabledConfirmed) {
+                LaunchedEffect(config.stockKeyDisabledConfirmed, wirelessAdbStatus) {
                     refreshPermissions()
+                    if (wirelessAdbStatus is WirelessAdbStatus.Success) {
+                        snackbarHostState.showSnackbar("READ_LOGS granted! Tap Start to activate Plus Key.")
+                    }
                 }
 
                 if (showSettings) {
@@ -117,6 +124,7 @@ class MainActivity : ComponentActivity() {
                         config = config,
                         setupStatus = setupStatus,
                         serviceStatus = serviceStatus,
+                        wirelessAdbStatus = wirelessAdbStatus,
                         recentEvents = recentEvents,
                         isTorchOn = isTorchOn,
                         adbCommand = adbCommand,
@@ -166,11 +174,43 @@ class MainActivity : ComponentActivity() {
                                 PermissionChecker.createOverlaySettingsIntent(this@MainActivity),
                             )
                         },
+                        onOpenAppInfo = {
+                            startActivitySafely(
+                                PermissionChecker.createAppDetailsIntent(this@MainActivity),
+                            )
+                        },
                         onOpenBatterySettings = {
                             startActivitySafely(
                                 PermissionChecker.createBatteryOptimizationIntent(this@MainActivity),
                                 fallback = PermissionChecker.createAppDetailsIntent(this@MainActivity),
                             )
+                        },
+                        onStartWirelessAdbSetup = {
+                            if (!PermissionChecker.hasNotifications(this@MainActivity)) {
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Allow Notifications (Step 2) first so Plus Key can show the 6-digit code prompt.",
+                                    )
+                                }
+                            } else {
+                                WirelessAdbSetupService.start(this@MainActivity)
+                                startActivitySafely(
+                                    PermissionChecker.createDeveloperOptionsIntent(),
+                                    fallback = PermissionChecker.createSystemSettingsIntent(),
+                                )
+                            }
+                        },
+                        onCancelWirelessAdbSetup = {
+                            WirelessAdbSetupService.cancel(this@MainActivity)
+                        },
+                        onOpenDeveloperOptions = {
+                            startActivitySafely(
+                                PermissionChecker.createDeveloperOptionsIntent(),
+                                fallback = PermissionChecker.createSystemSettingsIntent(),
+                            )
+                        },
+                        onSubmitManualWirelessCode = { port, code ->
+                            WirelessAdbSetupService.submitManualCode(this@MainActivity, port, code)
                         },
                         onCopyAdbCommand = {
                             val clipboard =
