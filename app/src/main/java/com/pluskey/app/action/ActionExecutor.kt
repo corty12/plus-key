@@ -91,11 +91,46 @@ class ActionExecutor(context: Context) {
     }
 
     fun isPackageInstalled(packageName: String): Boolean {
-        return try {
-            appContext.packageManager.getLaunchIntentForPackage(packageName) != null
+        return resolveLaunchablePackage(packageName) != null
+    }
+
+    fun resolveLaunchablePackage(packageName: String): String? {
+        try {
+            if (appContext.packageManager.getLaunchIntentForPackage(packageName) != null) {
+                return packageName
+            }
         } catch (_: Exception) {
-            false
+            // Fall through to Antigravity PWA lookup.
         }
+        if (packageName == KeyAction.ANTIGRAVITY_PACKAGE) {
+            return findInstalledAntigravityPackage()
+        }
+        return null
+    }
+
+    private fun findInstalledAntigravityPackage(): String? {
+        val pm = appContext.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        return resolveInfos
+            .asSequence()
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                if (label.equals("Antigravity", ignoreCase = true) ||
+                    (pkg.startsWith("org.chromium.webapk.") && label.contains("antigravity", ignoreCase = true))
+                ) {
+                    pkg
+                } else {
+                    null
+                }
+            }
+            .firstOrNull()
     }
 
     fun loadLaunchableApps(): List<InstalledApp> {
@@ -165,11 +200,13 @@ class ActionExecutor(context: Context) {
     }
 
     private fun launchApp(packageName: String, appLabel: String): ActionResult {
-        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(packageName)
-            ?: return ActionResult(
-                success = false,
-                message = "$appLabel ($packageName) is not installed on this device.",
-            )
+        val resolvedPackage = resolveLaunchablePackage(packageName)
+        val launchIntent = resolvedPackage?.let {
+            appContext.packageManager.getLaunchIntentForPackage(it)
+        } ?: return ActionResult(
+            success = false,
+            message = "$appLabel ($packageName) is not installed on this device.",
+        )
 
         launchIntent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
