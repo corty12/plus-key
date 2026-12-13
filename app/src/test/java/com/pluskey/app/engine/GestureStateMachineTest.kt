@@ -147,4 +147,25 @@ class GestureStateMachineTest {
 
         assertEquals(listOf(GestureType.SINGLE_PRESS), detected)
     }
+
+    @Test
+    fun shortPressWithBogusDownTimeStillFiresSinglePressWhenActionDownObserved() = runTest {
+        val detected = mutableListOf<GestureType>()
+        val machine = GestureStateMachine(
+            scope = this,
+            nowMs = { testScheduler.currentTime },
+            getDoublePressWindowMs = { 320L },
+            getLongPressThresholdMs = { 450L },
+            onGestureDetected = { detected += it },
+        )
+
+        // ColorOS sometimes logs a stale or zero downTime on synthetic KeyEvents even for a 60ms tap.
+        machine.onKeyEvent(ParsedKeyEvent(KeyEdge.DOWN, downTimeMs = 0L, eventTimeMs = 5000L))
+        advanceTimeBy(60)
+        machine.onKeyEvent(ParsedKeyEvent(KeyEdge.UP, downTimeMs = 0L, eventTimeMs = 5060L))
+        advanceTimeBy(350)
+        runCurrent()
+
+        assertEquals(listOf(GestureType.SINGLE_PRESS), detected)
+    }
 }

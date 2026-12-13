@@ -108,6 +108,7 @@ class GestureStateMachine(
             val shouldFire = synchronized(lock) {
                 if (isPressed && !longPressFired) {
                     longPressFired = true
+                    isPressed = false
                     tapCount = 0
                     true
                 } else {
@@ -132,12 +133,13 @@ class GestureStateMachine(
             return null
         }
 
-        // Fallback for ColorOS builds where ACTION_DOWN is missing or delayed:
-        // inspect KeyEvent duration directly from eventTime - downTime.
+        // Fallback ONLY for ColorOS builds where ACTION_DOWN is missing (wasPressed == false):
+        // inspect KeyEvent duration directly from eventTime - downTime, guarding against
+        // synthetic/zero downTime values.
         val thresholdMs = getLongPressThresholdMs()
-        if (event.downTimeMs != null && event.eventTimeMs != null) {
+        if (!wasPressed && event.downTimeMs != null && event.downTimeMs > 0L && event.eventTimeMs != null) {
             val pressDurationMs = event.eventTimeMs - event.downTimeMs
-            if (pressDurationMs >= thresholdMs) {
+            if (pressDurationMs in thresholdMs..MAX_VALID_HOLD_MS) {
                 doubleTapJob?.cancel()
                 doubleTapJob = null
                 tapCount = 0
@@ -187,5 +189,6 @@ class GestureStateMachine(
 
     companion object {
         private const val DUPLICATE_BURST_MS = 25L
+        private const val MAX_VALID_HOLD_MS = 10_000L
     }
 }

@@ -52,10 +52,16 @@ class LogcatCaptureManager(private val scope: CoroutineScope) {
                     while (isActive) {
                         val line = reader.readLine() ?: break
                         val isSys = LogcatKeyParser.isFromSystemUid(line)
+                        val isPowerOrVolume = line.contains("KEYCODE_POWER") ||
+                            line.contains("KEYCODE_VOLUME_") ||
+                            line.contains("keycode =26") ||
+                            line.contains("keyCode=26") ||
+                            line.contains("keyCode=25") ||
+                            line.contains("keyCode=24")
                         val interesting = if (showAllSystemLines) {
                             isSys
                         } else {
-                            LogcatKeyParser.looksLikeKeyCandidate(line)
+                            LogcatKeyParser.looksLikeKeyCandidate(line) && !isPowerOrVolume
                         }
                         if (interesting) {
                             val item = CapturedLogLine(
